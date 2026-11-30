@@ -22,6 +22,13 @@ namespace ui {
 
 namespace {
 int g_next_widget_id = 1;
+// The window that embeds, if any. Only the first window created in the process
+// does, as there is one ForeignWindowControl.
+screen_window_t g_embedded_window = nullptr;
+}
+
+screen_window_t QnxScreenEmbeddedWindow() {
+  return g_embedded_window;
 }
 
 QnxScreenWindow::QnxScreenWindow(PlatformWindowDelegate* delegate,
@@ -45,26 +52,47 @@ QnxScreenWindow::QnxScreenWindow(PlatformWindowDelegate* delegate,
   output_w_ = output_w;
   output_h_ = output_h;
 
-  int rc = screen_create_window(&window_, ctx_);
+  embedded_ = QnxScreenEmbedded() && !g_embedded_window;
+
+  int rc = embedded_
+               ? screen_create_window_type(&window_, ctx_, SCREEN_CHILD_WINDOW)
+               : screen_create_window(&window_, ctx_);
   if (rc != 0) {
     QNX_TRACE_MSG("QNX:OzWin: screen_create_window failed\n");
     return;
   }
 
-  // On BB10 the Navigator only routes touch/keyboard input to windows that
-  // belong to a window group it manages. A bare top-level window still gets
-  // composited (the page draws), but taps go nowhere. Create a window group so
-  // the Navigator recognizes this as the app's main window and forwards input.
-  // (This mirrors what Qt's/SDL's QNX backends do for top-level windows.)
-  // Qt's QBB backend: "navigator only supports one application window" per
-  // process. Extra SCREEN_APPLICATION_WINDOW groups do not become extra
-  // Active Frames — they stack in the same card. One group, many WebContents.
-  snprintf(group_name_, sizeof(group_name_), "berryshell_%d", getpid());
-  if (screen_create_window_group(window_, group_name_) != 0)
-    QNX_TRACE_MSG("QNX:OzWin: screen_create_window_group failed\n");
-  screen_set_window_property_cv(window_, SCREEN_PROPERTY_ID_STRING,
-                                static_cast<int>(strlen(group_name_)),
-                                group_name_);
+  if (embedded_) {
+    g_embedded_window = window_;
+    // The app (Cascades) owns the window group. A ForeignWindowControl only
+    // binds a child window that joined it and carries the control's windowId
+    // as its ID_STRING. group_name_ is what the window manager and the shell
+    // platform delegate look windows up by.
+    const char* group = QnxScreenEnvString("BERRY_EMBED_GROUP");
+    const char* id = QnxScreenEnvString("BERRY_EMBED_ID");
+    snprintf(group_name_, sizeof(group_name_), "%s", group);
+    if (screen_set_window_property_cv(window_, SCREEN_PROPERTY_ID_STRING,
+                                      static_cast<int>(strlen(id)), id) != 0)
+      QNX_TRACE_MSG("QNX:OzWin: embed set ID_STRING failed\n");
+    if (screen_join_window_group(window_, group) != 0)
+      QNX_TRACE_MSG("QNX:OzWin: embed screen_join_window_group failed\n");
+  } else {
+    // On BB10 the Navigator only routes touch/keyboard input to windows that
+    // belong to a window group it manages. A bare top-level window still
+    // gets composited (the page draws), but taps go nowhere. Create a window
+    // group so the Navigator recognizes this as the app's main window and
+    // forwards input. (This mirrors what Qt's/SDL's QNX backends do for
+    // top-level windows.) Qt's QBB backend: "navigator only supports one
+    // application window" per process. Extra SCREEN_APPLICATION_WINDOW groups
+    // do not become extra Active Frames — they stack in the same card. One
+    // group, many WebContents.
+    snprintf(group_name_, sizeof(group_name_), "berryshell_%d", getpid());
+    if (screen_create_window_group(window_, group_name_) != 0)
+      QNX_TRACE_MSG("QNX:OzWin: screen_create_window_group failed\n");
+    screen_set_window_property_cv(window_, SCREEN_PROPERTY_ID_STRING,
+                                  static_cast<int>(strlen(group_name_)),
+                                  group_name_);
+  }
 
   // Touch delivery is gated by SENSITIVITY (set below), but keyboard delivery
   // is gated separately by SCREEN_PROPERTY_FOCUS: QNX only sends
@@ -74,8 +102,12 @@ QnxScreenWindow::QnxScreenWindow(PlatformWindowDelegate* delegate,
   // the page but physical keystrokes are never delivered.
   ClaimKeyboardFocus();
 
-  // Make sure the window participates in input hit-testing.
-  int sensitivity = SCREEN_SENSITIVITY_ALWAYS;
+  // Make sure the window participates in input hit-testing. Embedded: touches
+  // but no focus. Screen gives the keyboard to the window last touched, so a
+  // tap in the page would take it from the app; keys reach the page through
+  // the app instead.
+  int sensitivity =
+      embedded_ ? SCREEN_SENSITIVITY_NO_FOCUS : SCREEN_SENSITIVITY_ALWAYS;
   screen_set_window_property_iv(window_, SCREEN_PROPERTY_SENSITIVITY,
                                 &sensitivity);
 
@@ -188,7 +220,8 @@ static void QnxKbdDbgLog(const char* s) {
 }
 
 void QnxScreenWindow::ClaimKeyboardFocus() {
-  if (!window_)
+  // Embedded, the group and its keyboard focus belong to the app.
+  if (!window_ || embedded_)
     return;
   screen_group_t group = nullptr;
   int grc = screen_get_window_property_pv(window_, SCREEN_PROPERTY_GROUP,
@@ -214,6 +247,8 @@ QnxScreenWindow::~QnxScreenWindow() {
     PlatformEventSource::GetInstance()->RemovePlatformEventDispatcher(this);
   manager_->RemoveWindow(widget_);
   if (window_) {
+    if (window_ == g_embedded_window)
+      g_embedded_window = nullptr;
     screen_destroy_window(window_);
     window_ = nullptr;
   }

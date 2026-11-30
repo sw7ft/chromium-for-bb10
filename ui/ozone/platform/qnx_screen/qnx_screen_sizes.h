@@ -17,6 +17,25 @@ inline int QnxScreenEnvInt(const char* name, int default_val) {
   return default_val;
 }
 
+// The value of an environment variable, or nullptr when it is unset or empty.
+inline const char* QnxScreenEnvString(const char* name) {
+  const char* e = getenv(name);
+  return (e && e[0]) ? e : nullptr;
+}
+
+// Embed mode: the engine's window is a child window inside another app's
+// window (a Cascades ForeignWindowControl) instead of a top-level window of its
+// own. Opt-in, only when both variables are set and non-empty:
+//   BERRY_EMBED_GROUP  the app's window group, which the engine window joins.
+//   BERRY_EMBED_ID     the ForeignWindowControl's windowId, which the window
+//                      carries as its SCREEN_PROPERTY_ID_STRING so the control
+//                      can find it.
+// Without them nothing here changes.
+inline bool QnxScreenEmbedded() {
+  return QnxScreenEnvString("BERRY_EMBED_GROUP") &&
+         QnxScreenEnvString("BERRY_EMBED_ID");
+}
+
 inline void QnxScreenGetRenderSize(int* width, int* height) {
   *width = QnxScreenEnvInt("QNX_SCREEN_WIDTH", 720);
   *height = QnxScreenEnvInt("QNX_SCREEN_HEIGHT", 720);
