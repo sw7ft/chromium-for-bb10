@@ -84,7 +84,13 @@ class QnxScreenWindow : public PlatformWindow, public PlatformEventDispatcher {
   bool visible_ = false;
   gfx::AcceleratedWidget widget_;
   char group_name_[64] = {0};
+  // Embed mode (see QnxScreenEmbedded()): a child window in the app's window
+  // group. Only the first window of the process embeds.
+  bool embedded_ = false;
 };
+
+// The embedded window, or nullptr when not embedding.
+screen_window_t QnxScreenEmbeddedWindow();
 
 }  // namespace ui
 

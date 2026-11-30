@@ -118,11 +118,17 @@ QnxScreenEventSource::QnxScreenEventSource(screen_context_t ctx,
   bps_initialized_ = true;
   if (screen_request_events(ctx_) != BPS_SUCCESS)
     QnxKbdLogf("KBD:screen_request_events FAILED\n");
-  if (navigator_request_events(0) != BPS_SUCCESS)
+  // Embedded in another app's window, that app owns the Navigator (events,
+  // orientation handshake, keyboard tracking), unless BERRY_EMBED_NAVIGATOR=1
+  // asks the engine to share it.
+  const char* embed_nav = QnxScreenEnvString("BERRY_EMBED_NAVIGATOR");
+  const bool own_navigator =
+      !QnxScreenEmbedded() || (embed_nav && embed_nav[0] == '1');
+  if (own_navigator && navigator_request_events(0) != BPS_SUCCESS)
     QnxKbdLogf("KBD:navigator_request_events FAILED\n");
   if (virtualkeyboard_request_events(0) != BPS_SUCCESS)
     QnxKbdLogf("KBD:virtualkeyboard_request_events FAILED\n");
-  if (navigator_set_keyboard_tracking(true) != BPS_SUCCESS)
+  if (own_navigator && navigator_set_keyboard_tracking(true) != BPS_SUCCESS)
     QnxKbdLogf("KBD:navigator_set_keyboard_tracking FAILED\n");
   QnxKbdLogf("KBD:bps registered ok\n");
 
@@ -303,7 +309,38 @@ void QnxScreenEventSource::ProcessTouchEvent(screen_event_t ev, int type) {
   int pos[2] = {0, 0};
   screen_get_event_property_iv(ev, SCREEN_PROPERTY_POSITION, pos);
   int x = pos[0], y = pos[1];
-  QnxScreenMapOutputToRender(pos[0], pos[1], &x, &y);
+  // Touches on the embedded window: BERRY_EMBED_TOUCH says which space
+  // POSITION is in.
+  //   source (default) SOURCE_POSITION is already in render pixels
+  //   window           POSITION is in window pixels, as for a top-level window
+  //   display          POSITION is in display pixels, minus the window's own
+  bool mapped = false;
+  screen_window_t embedded = QnxScreenEmbeddedWindow();
+  screen_window_t ev_window = nullptr;
+  if (embedded &&
+      screen_get_event_property_pv(ev, SCREEN_PROPERTY_WINDOW,
+                                   reinterpret_cast<void**>(&ev_window)) == 0 &&
+      ev_window == embedded) {
+    const char* mode = QnxScreenEnvString("BERRY_EMBED_TOUCH");
+    if (!mode || strcmp(mode, "source") == 0) {
+      int src[2] = {0, 0};
+      if (screen_get_event_property_iv(ev, SCREEN_PROPERTY_SOURCE_POSITION,
+                                       src) == 0) {
+        x = src[0];
+        y = src[1];
+        mapped = true;
+      }
+    } else if (strcmp(mode, "display") == 0) {
+      int origin[2] = {0, 0};
+      if (screen_get_window_property_iv(embedded, SCREEN_PROPERTY_POSITION,
+                                        origin) == 0) {
+        pos[0] -= origin[0];
+        pos[1] -= origin[1];
+      }
+    }
+  }
+  if (!mapped)
+    QnxScreenMapOutputToRender(pos[0], pos[1], &x, &y);
   QNX_TRACE_FMT("QNX:Touch: type=%d pos=(%d,%d)->(%d,%d)\n", type, pos[0],
                 pos[1], x, y);
 
