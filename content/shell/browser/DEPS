@@ -11,6 +11,7 @@ include_rules = [
   "+services/device/public/cpp",
   "+services/network/public",
   "+services/service_manager/public/cpp",
+  "+third_party/inspector_protocol/crdtp",
   "+ui/linux",
   "+ui/ozone/public",
 ]

@@ -41,6 +41,19 @@
 #include "net/socket/unix_domain_server_socket_posix.h"
 #endif
 
+#if BUILDFLAG(IS_QNX)
+#include <memory>
+#include <string>
+#include <utility>
+
+#include "base/json/json_reader.h"
+#include "base/values.h"
+#include "content/public/browser/visibility.h"
+#include "third_party/inspector_protocol/crdtp/dispatch.h"
+#include "third_party/inspector_protocol/crdtp/json.h"
+#include "third_party/inspector_protocol/crdtp/span.h"
+#endif
+
 namespace content {
 
 namespace {
@@ -204,6 +217,70 @@ void ShellDevToolsManagerDelegate::ClientDetached(
     content::DevToolsAgentHostClientChannel* channel) {
   clients_.erase(channel->GetClient());
 }
+
+#if BUILDFLAG(IS_QNX)
+// Berry.setVisible {visible: bool}: shows or hides the page of the target the
+// command is sent to, for an app that embeds the engine and owns the window
+// (ChromeBerry). It is the embedder-driven twin of QnxVisibilityCallback in
+// shell_platform_delegate_qnx.cc, which does the same when the Navigator
+// reports the app minimized or covered, but the Navigator belongs to the
+// embedding app, so that path never runs there. Hidden pages stop compositing
+// and get throttled requestAnimationFrame and timers.
+//
+// The embedder decides about media: Berry Browser keeps a page visible while
+// it plays (hiding aborts googlevideo fetches), so the embedder should not
+// hide a page that is playing. After showing the page again it needs a new
+// frame to draw (invalidate or resize the view).
+//
+// Every other command goes on to the normal DevTools dispatcher unchanged.
+void ShellDevToolsManagerDelegate::HandleCommand(
+    DevToolsAgentHostClientChannel* channel,
+    base::span<const uint8_t> message,
+    NotHandledCallback callback) {
+  crdtp::Dispatchable dispatchable(crdtp::SpanFrom(message));
+  if (!dispatchable.ok() ||
+      !crdtp::SpanEquals(crdtp::SpanFrom("Berry.setVisible"),
+                         dispatchable.Method())) {
+    std::move(callback).Run(message);
+    return;
+  }
+
+  const int call_id = dispatchable.CallId();
+  // Read the whole message as JSON rather than guess the layout of Params().
+  std::string json;
+  absl::optional<base::Value::Dict> parsed;
+  if (crdtp::json::ConvertCBORToJSON(crdtp::SpanFrom(message), &json).ok()) {
+    parsed = base::JSONReader::ReadDict(json);
+  }
+  const base::Value::Dict* params =
+      parsed ? parsed->FindDict("params") : nullptr;
+  absl::optional<bool> visible =
+      params ? params->FindBool("visible") : absl::nullopt;
+  if (!visible) {
+    channel->DispatchProtocolMessageToClient(
+        crdtp::CreateErrorResponse(
+            call_id,
+            crdtp::DispatchResponse::InvalidParams("visible: boolean expected"))
+            ->Serialize());
+    return;
+  }
+
+  WebContents* contents = channel->GetAgentHost()->GetWebContents();
+  if (!contents) {
+    channel->DispatchProtocolMessageToClient(
+        crdtp::CreateErrorResponse(
+            call_id, crdtp::DispatchResponse::ServerError(
+                         "Berry.setVisible needs a page target"))
+            ->Serialize());
+    return;
+  }
+
+  contents->UpdateWebContentsVisibility(*visible ? Visibility::VISIBLE
+                                                 : Visibility::HIDDEN);
+  channel->DispatchProtocolMessageToClient(
+      crdtp::CreateResponse(call_id, nullptr)->Serialize());
+}
+#endif  // BUILDFLAG(IS_QNX)
 
 scoped_refptr<DevToolsAgentHost> ShellDevToolsManagerDelegate::CreateNewTarget(
     const GURL& url,
